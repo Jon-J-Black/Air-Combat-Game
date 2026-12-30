@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sky Combat — 2D Arcade Game</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px 12px; background: #0b1724; color: #fff;
+      font-family: system-ui, sans-serif; display: flex; justify-content: center;
+    }
+    #skycombat { width: min(760px, 100%); display: flex; flex-direction: column; gap: 12px; }
+    .panel { background: #13263a; border: 1px solid #36516c; border-radius: 12px; padding: 12px; }
+    button {
+      border: 1px solid #58738e; background: #203c56; border-radius: 8px;
+      padding: 10px 12px; font-weight: 650; color: white; cursor: pointer;
+    }
+    button.active { background: #1678a9; border: 2px solid #8be1ff; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    button:hover { filter: brightness(1.12); }
+    canvas { width: 100%; display: block; border-radius: 10px; background: #8ac7e8; }
+    .muted { color: #a9c2d7; font-size: 12px; }
+    .choice { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+    .hidden { display: none !important; }
+    .topline { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .title { font-size: 22px; font-weight: 800; letter-spacing: .04em; }
+    .stats { display: flex; justify-content: space-between; align-items: center; }
+    .stats > div { min-width: 70px; }
+    .center { text-align: center; }
+    .big { font-size: 22px; font-weight: 750; }
+    .primary { background: #087bb5; border-color: #8be1ff; width: 100%; font-size: 16px; }
+    .controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .controls.two { grid-template-columns: repeat(2, 1fr); }
+    @media (max-width: 420px) { body { padding: 10px 6px; } }
+  </style>
+</head>
+<body>
+<main id="skycombat">
+  <header class="topline">
+    <div><div class="title">✈ SKY COMBAT</div><div class="muted">2D Arcade Flight Arena</div></div>
+    <div class="center"><div class="muted">BEST SCORE</div><div id="best" class="big">0</div></div>
+  </header>
+
+  <section id="menu" class="panel">
+    <h2>Choose your aircraft</h2>
+    <div class="choice">
+      <button class="active" data-plane="falcon"><div class="big">✈️</div>FALCON<div class="muted">Fast and agile</div></button>
+      <button data-plane="eagle"><div class="big">🛩️</div>STRIKER<div class="muted">Steady and durable</div></button>
+    </div>
+    <h2>Choose your missile</h2>
+    <div class="choice">
+      <button class="active" data-weapon="pulse"><div class="big">🔵</div>PULSE<div class="muted">Quick recharge</div></button>
+      <button data-weapon="comet"><div class="big">🟠</div>COMET<div class="muted">Powerful, slower recharge</div></button>
+    </div>
+    <p><button id="start" class="primary">START MISSION ▶</button></p>
+    <p class="muted">Fly through the arena, dodge incoming arcade projectiles, and tag rival aircraft to score points.</p>
+  </section>
+
+  <section id="game" class="hidden">
+    <div class="panel stats">
+      <div><div class="muted">SCORE</div><div id="score" class="big">0</div></div>
+      <div class="center"><div class="muted">SHIELD</div><div id="health" class="big">♥ ♥ ♥</div></div>
+      <div class="center"><div class="muted">TIME</div><div id="time" class="big">60</div></div>
+    </div>
+    <canvas id="arena" width="720" height="440" aria-label="Arcade airplane game arena"></canvas>
+    <div class="topline"><span class="muted">Move: WASD / Arrow keys</span><span class="muted">Fire: SPACE</span></div>
+    <div class="controls">
+      <button id="left">◀ LEFT</button><button id="fire" class="primary">FIRE ✦</button><button id="right">RIGHT ▶</button>
+    </div>
+    <div class="controls two">
+      <button id="up">▲ UP</button><button id="down">▼ DOWN</button>
+    </div>
+    <button id="pause">Ⅱ PAUSE</button>
+  </section>
+
+  <section id="over" class="panel center hidden">
+    <h2>MISSION COMPLETE</h2><div class="big">🏆</div>
+    <p id="final">Final score: 0 points</p>
+    <button id="again" class="primary">FLY AGAIN</button>
+    <button id="home">MAIN MENU</button>
+  </section>
+  <div class="muted center">SKY COMBAT · Arcade Edition</div>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const canvas = $("arena");
+  const ctx = canvas.getContext("2d");
+
+  let plane = "falcon", weapon = "pulse";
+  let score = 0, health = 3, time = 60, best = 0;
+  let playing = false, paused = false, last = 0, raf = 0;
+  let fireCooldown = 0, enemyCooldown = 1;
+  let player = { x: 115, y: 220 };
+  let shots = [], enemies = [], keys = {};
+  const stars = Array.from({ length: 55 }, () => ({
+    x: Math.random() * 720, y: Math.random() * 440, s: Math.random() * 2 + 1
+  }));
+
+  function selectOption(attribute, callback) {
+    document.querySelectorAll(`[data-${attribute}]`).forEach(button => {
+      button.addEventListener("click", () => {
+        document.querySelectorAll(`[data-${attribute}]`).forEach(item => item.classList.remove("active"));
+        button.classList.add("active");
+        callback(button.dataset[attribute]);
+      });
+    });
+  }
+  selectOption("plane", value => plane = value);
+  selectOption("weapon", value => weapon = value);
+
+  function showMenu() {
+    playing = false; paused = false; cancelAnimationFrame(raf);
+    $("game").classList.add("hidden");
+    $("over").classList.add("hidden");
+    $("menu").classList.remove("hidden");
+  }
+
+  function startGame() {
+    score = 0; health = 3; time = 60;
+    shots = []; enemies = []; fireCooldown = 0; enemyCooldown = 1;
+    player = { x: 115, y: 220 };
+    keys = {}; playing = true; paused = false; last = performance.now();
+    $("menu").classList.add("hidden");
+    $("over").classList.add("hidden");
+    $("game").classList.remove("hidden");
+    $("pause").textContent = "Ⅱ PAUSE";
+    updateHud();
+    raf = requestAnimationFrame(loop);
+  }
+
+  function updateHud() {
+    $("score").textContent = score;
+    $("health").textContent = health ? "♥ ".repeat(health) : "0";
+    $("time").textContent = Math.max(0, Math.ceil(time));
+    $("best").textContent = best;
+  }
+
+  function finishGame() {
+    playing = false; cancelAnimationFrame(raf);
+    best = Math.max(best, score);
+    updateHud();
+    $("game").classList.add("hidden");
+    $("over").classList.remove("hidden");
+    $("final").textContent = `Final score: ${score} points`;
+  }
+
+  function drawPlane(x, y, color, flip = false, size = 1) {
+    ctx.save();
+    ctx.translate(x, y); ctx.scale(flip ? -size : size, size);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(22, 0); ctx.lineTo(-12, -8); ctx.lineTo(-5, -3);
+    ctx.lineTo(-16, -21); ctx.lineTo(-24, -20); ctx.lineTo(-17, -3);
+    ctx.lineTo(-24, 0); ctx.lineTo(-17, 3); ctx.lineTo(-24, 20);
+    ctx.lineTo(-16, 21); ctx.lineTo(-5, 3); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#d8f4ff";
+    ctx.beginPath(); ctx.ellipse(5, 0, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, 720, 440);
+    const bg = ctx.createLinearGradient(0, 0, 0, 440);
+    bg.addColorStop(0, "#69b4e1"); bg.addColorStop(1, "#c6e8f5");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, 720, 440);
+
+    stars.forEach(star => {
+      ctx.fillStyle = "rgba(255,255,255,.6)";
+      ctx.fillRect(star.x, star.y, star.s, star.s);
+    });
+    ctx.fillStyle = "rgba(255,255,255,.5)";
+    for (let i = 0; i < 5; i++) {
+      const x = (i * 173 + 80) % 720, y = 65 + (i % 3) * 125;
+      ctx.beginPath(); ctx.ellipse(x, y, 30, 8, 0, 0, 7);
+      ctx.ellipse(x + 20, y - 5, 23, 12, 0, 0, 7); ctx.fill();
+    }
+    drawPlane(player.x, player.y, plane === "falcon" ? "#1252a0" : "#3d5367", false, 1.2);
+    enemies.forEach(enemy => drawPlane(enemy.x, enemy.y, "#bd424b", true, 1.1));
+    shots.forEach(shot => {
+      ctx.fillStyle = shot.enemy ? "#e84a4a" : (weapon === "pulse" ? "#00cde8" : "#ff9d32");
+      ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 10;
+      ctx.beginPath(); ctx.arc(shot.x, shot.y, shot.r, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+    });
+    ctx.fillStyle = "#173e5d"; ctx.font = "bold 13px system-ui";
+    ctx.fillText("BLUE TEAM", 15, 22);
+    ctx.fillStyle = "#9b3139"; ctx.fillText("RED TEAM", 620, 22);
+  }
+
+  function loop(now) {
+    if (!playing) return;
+    const dt = Math.min((now - last) / 1000, 0.04);
+    last = now;
+
+    if (!paused) {
+      time -= dt;
+      const speed = plane === "falcon" ? 235 : 175;
+      if (keys.ArrowUp || keys.w) player.y -= speed * dt;
+      if (keys.ArrowDown || keys.s) player.y += speed * dt;
+      if (keys.ArrowLeft || keys.a) player.x -= speed * dt;
+      if (keys.ArrowRight || keys.d) player.x += speed * dt;
+      player.x = Math.max(35, Math.min(685, player.x));
+      player.y = Math.max(35, Math.min(405, player.y));
+
+      fireCooldown -= dt; enemyCooldown -= dt;
+      if ((keys[" "] || keys.fire) && fireCooldown <= 0) {
+        shots.push({
+          x: player.x + 23, y: player.y,
+          vx: weapon === "pulse" ? 490 : 370,
+          r: weapon === "pulse" ? 5 : 9,
+          damage: weapon === "pulse" ? 1 : 2
+        });
+        fireCooldown = weapon === "pulse" ? 0.28 : 0.75;
+      }
+
+      if (enemyCooldown <= 0 && enemies.length < 3) {
+        enemies.push({
+          x: 650 + Math.random() * 60, y: 45 + Math.random() * 350,
+          v: 60 + Math.random() * 45, phase: Math.random() * 7, hit: false
+        });
+        enemyCooldown = 1.5 + Math.random() * 1.1;
+      }
+
+      enemies.forEach(enemy => {
+        enemy.x -= enemy.v * dt;
+        enemy.phase += dt * 2;
+        enemy.y += Math.sin(enemy.phase) * 35 * dt;
+        if (enemy.x < 15) enemy.x = 730;
+      });
+
+      shots.forEach(shot => shot.x += shot.vx * dt);
+      shots = shots.filter(shot => shot.x < 740);
+      shots.forEach(shot => {
+        enemies.forEach(enemy => {
+          if (!enemy.hit && Math.hypot(shot.x - enemy.x, shot.y - enemy.y) < 23) {
+            enemy.hit = true; score += shot.damage * 10;
+          }
+        });
+      });
+      enemies = enemies.filter(enemy => !enemy.hit);
+
+      // Rival aircraft reaching the left side cost one shield.
+      enemies.forEach(enemy => {
+        if (enemy.x < 30) { enemy.hit = true; health--; }
+      });
+      enemies = enemies.filter(enemy => !enemy.hit);
+
+      if (time <= 0 || health <= 0) { finishGame(); return; }
+      updateHud();
+    }
+    draw();
+    raf = requestAnimationFrame(loop);
+  }
+
+  window.addEventListener("keydown", event => {
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(event.key)) event.preventDefault();
+    keys[event.key] = true;
+  });
+  window.addEventListener("keyup", event => keys[event.key] = false);
+
+  function holdButton(id, key) {
+    const button = $(id);
+    button.addEventListener("pointerdown", event => { event.preventDefault(); keys[key] = true; });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(type =>
+      button.addEventListener(type, () => keys[key] = false)
+    );
+  }
+  holdButton("left", "ArrowLeft");
+  holdButton("right", "ArrowRight");
+  holdButton("up", "ArrowUp");
+  holdButton("down", "ArrowDown");
+  $("fire").addEventListener("pointerdown", event => { event.preventDefault(); keys.fire = true; });
+  ["pointerup", "pointerleave", "pointercancel"].forEach(type =>
+    $("fire").addEventListener(type, () => keys.fire = false)
+  );
+
+  $("start").addEventListener("click", startGame);
+  $("again").addEventListener("click", startGame);
+  $("home").addEventListener("click", showMenu);
+  $("pause").addEventListener("click", () => {
+    paused = !paused;
+    $("pause").textContent = paused ? "▶ RESUME" : "Ⅱ PAUSE";
+  });
+
+  showMenu();
+})();
+</script>
+</body>
+</html>
